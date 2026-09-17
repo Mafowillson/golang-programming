@@ -1,0 +1,126 @@
+package notes
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"go.mongodb.org/mongo-driver/bson/primitive"
+	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
+)
+
+// Repo -> data access layer
+
+type Repo struct {
+	coll *mongo.Collection
+}
+
+func NewRepo(db *mongo.Database) *Repo {
+	return &Repo{
+		coll: db.Collection("notes"),
+	}
+}
+
+func (repo *Repo) Create(ctx context.Context, note Note) (Note, error) {
+	opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+
+	defer cancel()
+
+	_, err := repo.coll.InsertOne(opCtx, note)
+
+	if err != nil {
+		return Note{}, fmt.Errorf("Insert note failed")
+	}
+
+	return note, nil
+}
+
+func (repo *Repo) List(ctx context.Context) ([]Note, error) {
+	opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	filter := bson.M{} // match all docs
+	// Find returns a cursor (like an iterator) -> over matching elements
+	cursor, err := repo.coll.Find(opCtx, filter)
+	if err != nil {
+		return nil, fmt.Errorf("find notes failed: %w", err)
+	}
+
+	// cursor must be closed after use
+	// avoid any kind of memory leaks
+	defer cursor.Close(opCtx)
+
+	var notes []Note
+
+	if err := cursor.All(opCtx, &notes); err != nil {
+		return nil, fmt.Errorf("Decode notes failed: %w", err)
+	}
+
+	return notes, nil
+}
+
+func (repo *Repo) GetByID(ctx context.Context, id primitive.ObjectID) (Note, error) {
+	opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	filter := bson.M{"_id": id}
+
+	var note Note
+
+	err := repo.coll.FindOne(opCtx, filter, options.FindOne()).Decode(&note)
+	if err != nil {
+		return Note{}, fmt.Errorf("Find note by id failed: %w", err)
+	}
+
+	return note, nil
+}
+
+func (repo *Repo) UpdateByID(ctx context.Context, id primitive.ObjectID, req UpdateNoteRequest) (Note, error) {
+	opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	filter := bson.M{"_id": id}
+
+	update := bson.M{
+		"$set": bson.M{
+			"title":     req.Title,
+			"content":   req.Content,
+			"pinned":    req.Pinned,
+			"UpdatedAt": time.Now().UTC(),
+		},
+	}
+
+	opts := options.FindOneAndUpdate().SetReturnDocument(options.After)
+
+	var updated Note
+
+	err := repo.coll.FindOneAndUpdate(opCtx, filter, update, opts).Decode(&updated)
+
+	if err != nil {
+		return Note{}, fmt.Errorf("Update note failed: %w", err)
+	}
+
+	return updated, nil
+
+}
+
+func (repo *Repo) DeleteByID(ctx context.Context, id primitive.ObjectID) (bool, error) {
+	opCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	filter := bson.M{"_id": id}
+
+	res, err := repo.coll.DeleteOne(opCtx, filter)
+
+	if err != nil {
+		return false, fmt.Errorf("Failed to delete the given note: %w", err)
+	}
+
+	if res.DeletedCount == 0 {
+		return false, nil
+	}
+
+	return true, nil
+}
